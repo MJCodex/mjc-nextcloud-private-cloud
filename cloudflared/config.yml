@@ -1,0 +1,14 @@
+# Generado por setup.ps1 — no editar manualmente
+# Los valores TUNNEL_UUID se reemplazan automáticamente por el script.
+
+tunnel: TUNNEL_UUID_PLACEHOLDER
+
+credentials-file: /etc/cloudflared/TUNNEL_UUID_PLACEHOLDER.json
+
+ingress:
+  - hostname: DOMAIN_PLACEHOLDER
+    service: http://nextcloud:80
+    originRequest:
+      noTLSVerify: true
+
+  - service: http_status:404

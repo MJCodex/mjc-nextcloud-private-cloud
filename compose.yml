@@ -1,0 +1,115 @@
+networks:
+  internal:
+    driver: bridge
+  tunnel:
+    driver: bridge
+
+services:
+
+  # ── Base de datos ──────────────────────────────────────────
+  postgres:
+    image: postgres:16
+    container_name: nextcloud-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./postgres:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  # ── Cache ──────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: nextcloud-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - ./redis:/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  # ── Nextcloud ──────────────────────────────────────────────
+  nextcloud:
+    image: nextcloud:latest
+    container_name: nextcloud-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      # --- Base de datos ---
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # --- Redis ---
+      REDIS_HOST: redis
+      REDIS_HOST_PASSWORD: ${REDIS_PASSWORD}
+      # --- Admin inicial ---
+      NEXTCLOUD_ADMIN_USER: ${NEXTCLOUD_ADMIN_USER}
+      NEXTCLOUD_ADMIN_PASSWORD: ${NEXTCLOUD_ADMIN_PASSWORD}
+      # --- Proxy / dominio ---
+      TRUSTED_PROXIES: cloudflared
+      NEXTCLOUD_TRUSTED_DOMAINS: ${DOMAIN} localhost 127.0.0.1 localhost:8080
+      APACHE_DISABLE_REWRITE_IP: 1
+      # --- PHP ---
+      PHP_MEMORY_LIMIT: ${PHP_MEMORY_LIMIT:-512M}
+      PHP_UPLOAD_LIMIT: ${PHP_UPLOAD_LIMIT:-16G}
+    volumes:
+      - ./nextcloud:/var/www/html
+      - ./data:/var/www/html/data
+    networks:
+      - internal
+      - tunnel
+    ports:
+      - "8080:80"
+    expose:
+      - "80"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/status.php"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  # ── Cron (tareas de fondo de Nextcloud) ────────────────────
+  cron:
+    image: nextcloud:latest
+    container_name: nextcloud-cron
+    restart: unless-stopped
+    depends_on:
+      nextcloud:
+        condition: service_healthy
+    entrypoint: /cron.sh
+    volumes:
+      - ./nextcloud:/var/www/html
+      - ./data:/var/www/html/data
+    networks:
+      - internal
+
+  # ── Cloudflare Tunnel ──────────────────────────────────────
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: nextcloud-tunnel
+    restart: unless-stopped
+    depends_on:
+      nextcloud:
+        condition: service_healthy
+    command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN}
+    networks:
+      - tunnel
